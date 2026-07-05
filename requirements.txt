@@ -1,0 +1,2 @@
+# Dependencias mínimas del dominio AG (sin API ni raster aún)
+# pydantic se agregará cuando se expongan schemas HTTP

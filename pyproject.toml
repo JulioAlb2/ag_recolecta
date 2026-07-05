@@ -1,0 +1,16 @@
+[project]
+name = "ag-recolecta"
+version = "0.1.0"
+description = "Motor de optimización de rutas con Algoritmo Genético para Recolecta"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0", "mypy>=1.8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
