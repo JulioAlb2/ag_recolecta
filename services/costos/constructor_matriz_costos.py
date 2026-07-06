@@ -14,6 +14,8 @@ from services.costos.calculo_distancia_geografica import (
     multiplicador_zona,
     tipo_terreno_por_zona,
 )
+from services.costos.satellite.analizador_tramo_satelital import AnalizadorTramoSatelital
+from services.costos.satellite.config_satelite import ConfigSatelite
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,11 +28,17 @@ class NodoGeografico:
 class ConstructorMatriz:
     """
     Construye la matriz de costos en cascada:
-      GPS aprendido > euclidiano ajustado por zona (fase actual).
+      GPS aprendido > satélite (SRTM + land cover) > euclidiano (fallback secundario).
     """
 
-    def __init__(self, tracks: RegistroTracks | None = None) -> None:
+    def __init__(
+        self,
+        tracks: RegistroTracks | None = None,
+        config_satelite: ConfigSatelite | None = None,
+    ) -> None:
         self.tracks = tracks or RegistroTracks()
+        self.config_satelite = config_satelite or ConfigSatelite.desde_entorno()
+        self._analizador_satelite = AnalizadorTramoSatelital(self.config_satelite)
 
     def construir(self, instancia: InstanciaVRP) -> MatrizCostos:
         nodos = self._mapa_nodos(instancia)
@@ -84,31 +92,67 @@ class ConstructorMatriz:
         if self.tracks.tiene_datos_suficientes(origen.nodo_id, destino.nodo_id):
             return self._arista_desde_gps(origen, destino)
 
-        distancia = haversine_m(origen.coordenada, destino.coordenada)
-        distancia *= multiplicador_zona(origen.zona, destino.zona)
-        tipo_terreno = self._tipo_terreno_tramo(origen.zona, destino.zona)
+        if self._analizador_satelite.disponible:
+            try:
+                return self._arista_desde_satelite(origen, destino)
+            except Exception:
+                pass
 
+        return self._calcular_arista_euclidiana(origen, destino)
+
+    def _arista_desde_satelite(
+        self,
+        origen: NodoGeografico,
+        destino: NodoGeografico,
+    ) -> CostoArista:
+        resultado = self._analizador_satelite.analizar(
+            origen.coordenada,
+            destino.coordenada,
+            origen.zona,
+            destino.zona,
+        )
         return CostoArista.calcular(
             origen_id=origen.nodo_id,
             destino_id=destino.nodo_id,
-            distancia_m=distancia,
-            pendiente_promedio=0.0,
-            tipo_terreno=tipo_terreno,
-            fuente=FuenteCosto.EUCLIDIANO,
+            distancia_m=resultado.distancia_m,
+            pendiente_promedio=resultado.pendiente_promedio,
+            tipo_terreno=resultado.tipo_terreno,
+            fuente=resultado.fuente,
         )
 
     def _arista_desde_gps(self, origen: NodoGeografico, destino: NodoGeografico) -> CostoArista:
         distancia = self.tracks.distancia_promedio(origen.nodo_id, destino.nodo_id)
         duracion = self.tracks.duracion_promedio(origen.nodo_id, destino.nodo_id)
         if distancia is None:
+            if self._analizador_satelite.disponible:
+                try:
+                    return self._arista_desde_satelite(origen, destino)
+                except Exception:
+                    pass
             return self._calcular_arista_euclidiana(origen, destino)
 
-        tipo_terreno = self._tipo_terreno_tramo(origen.zona, destino.zona)
+        if self._analizador_satelite.disponible:
+            try:
+                sat = self._analizador_satelite.analizar(
+                    origen.coordenada,
+                    destino.coordenada,
+                    origen.zona,
+                    destino.zona,
+                )
+                tipo_terreno = sat.tipo_terreno
+                pendiente = sat.pendiente_promedio
+            except Exception:
+                tipo_terreno = self._tipo_terreno_tramo(origen.zona, destino.zona)
+                pendiente = 0.0
+        else:
+            tipo_terreno = self._tipo_terreno_tramo(origen.zona, destino.zona)
+            pendiente = 0.0
+
         return CostoArista.calcular(
             origen_id=origen.nodo_id,
             destino_id=destino.nodo_id,
             distancia_m=distancia,
-            pendiente_promedio=0.0,
+            pendiente_promedio=pendiente,
             tipo_terreno=tipo_terreno,
             fuente=FuenteCosto.GPS,
             tiempo_seg=duracion,

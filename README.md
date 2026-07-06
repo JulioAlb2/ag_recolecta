@@ -17,17 +17,18 @@ Forma parte del ecosistema **Recolecta** junto al backend Go (`gin-backend`), la
 
 ### Lo que hace hoy (v0.1)
 
-- Matriz de costos N×N precalculada (Haversine + factor por zona).
+- Matriz de costos N×N en cascada: **GPS aprendido → satélite (SRTM + land cover) → euclidiano**.
+- Capa satelital con pendiente real por tramo, distancia 3D y tipo de terreno (raster o estimación).
 - AG capacitado (CVRP) con elitismo, torneo, crossover OX y mutación.
 - API REST con FastAPI.
 - Refinamiento por incidencias.
 
 ### Próximas fases (roadmap)
 
-- Datos satelitales (SRTM, cobertura de suelo).
 - OSRM para polilíneas en calle.
 - Integración directa con `gin-backend`.
 - Persistencia de jobs en Redis.
+- Ingesta y calibración con tracks GPS reales.
 
 ---
 
@@ -45,6 +46,12 @@ Opcional: Docker
 ```bash
 cd ag_recolecta
 python -m pip install -r requirements.txt
+```
+
+Para leer rasters GeoTIFF (SRTM / land cover) en producción:
+
+```bash
+pip install "ag-recolecta[satellite]"
 ```
 
 ---
@@ -65,6 +72,12 @@ Variables de entorno opcionales:
 |----------|---------|-------------|
 | `AG_HOST` | `0.0.0.0` | Host de escucha |
 | `AG_PORT` | `8001` | Puerto HTTP |
+| `SRTM_GEOTIFF_PATH` | *(vacío)* | GeoTIFF de elevación (opcional) |
+| `LANDCOVER_GEOTIFF_PATH` | *(vacío)* | GeoTIFF de cobertura de suelo (opcional) |
+| `SATELITE_MUESTRAS_SEGMENTO` | `12` | Muestras por tramo en el pipeline satelital |
+| `SATELITE_USAR_ESTIMACION` | `true` | DEM estimado si no hay raster SRTM |
+
+Documentación completa de la capa satelital: [docs/capa_satelital.md](docs/capa_satelital.md) (incluye [guía paso a paso para obtener y recortar GeoTIFF](docs/capa_satelital.md#preparación-de-rasters-para-suchiapa)).
 
 ### Con Docker
 
@@ -230,8 +243,11 @@ ag_recolecta/
 │   └── constants.py
 ├── services/               # Lógica de optimización
 │   ├── costos/
+│   │   └── satellite/      # Capa SRTM + land cover
 │   ├── algoritmo_genetico/
 │   └── optimizacion/
+├── docs/
+│   └── capa_satelital.md   # Documentación de la capa satelital
 ├── tests/
 ├── Dockerfile
 ├── requirements.txt
@@ -246,7 +262,7 @@ ag_recolecta/
 python -m pytest tests/ -q
 ```
 
-Incluye pruebas de matriz de costos, motor AG, API HTTP y refinamiento por incidencias.
+Incluye pruebas de matriz de costos, capa satelital, motor AG, API HTTP y refinamiento por incidencias.
 
 ---
 
@@ -264,18 +280,20 @@ Flujo previsto:
 
 ## Modelo de costos (resumen)
 
+Cada arista de la matriz se calcula en cascada (ver [docs/capa_satelital.md](docs/capa_satelital.md)):
+
 ```
 combustible = distancia × (1 + pendiente × 0.5) × factor_terreno
 llantas     = distancia × (1 + pendiente × 0.3) × factor_terreno
 fitness     = w1·combustible + w2·llantas + penalizaciones   (minimizar)
 ```
 
+- **Distancia**: satélite usa `max(horizontal_ajustada, recorrido_3D)`; euclidiano usa Haversine × factor de zona.
+- **Pendiente**: promedio de elevación entre muestras del tramo (SRTM o DEM estimado).
+- **Terreno**: land cover raster (Esri) o estimación por zona geográfica.
+
 Factores de terreno: urbano `1.0`, rural `1.3`, bosque `2.0`, agua (intransitable) `999`.
 
 Penalizaciones por defecto: velorio `+10000`, mantenimiento `+1000`, basura no recogible `+500`.
 
 ---
-
-## Licencia
-
-Uso interno — proyecto Recolecta, 9no semestre / integrador.
